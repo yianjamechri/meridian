@@ -6,6 +6,8 @@ import {
 } from "@solana/web3.js";
 import BN from "bn.js";
 import bs58 from "bs58";
+import path from "path";
+import { fileURLToPath } from "url";
 import { config } from "../config.js";
 import { log } from "../logger.js";
 import {
@@ -20,6 +22,11 @@ import {
 } from "../state.js";
 import { recordPerformance } from "../lessons.js";
 import { normalizeMint } from "./wallet.js";
+import { createRequire } from "module";
+
+const require = createRequire(import.meta.url);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
 // @meteora-ag/dlmm → @coral-xyz/anchor uses CJS directory imports
@@ -30,8 +37,9 @@ let _StrategyType = null;
 
 async function getDLMM() {
   if (!_DLMM) {
-    const mod = await import("@meteora-ag/dlmm");
-    _DLMM = mod.default;
+    const dlmmPath = path.join(__dirname, "../node_modules/@meteora-ag/dlmm/dist/index.js");
+    const mod = require(dlmmPath);
+    _DLMM = mod.default || mod;
     _StrategyType = mod.StrategyType;
   }
   return { DLMM: _DLMM, StrategyType: _StrategyType };
@@ -564,7 +572,17 @@ export async function claimFees({ position_address }) {
     _positionsCacheAt = 0; // invalidate cache after claim
     recordClaim(position_address);
 
-    return { success: true, position: position_address, txs: txHashes, base_mint: pool.lbPair.tokenXMint.toString() };
+    return {
+  success: true,
+  position: position_address,
+  txs: txHashes,
+  base_mint: pool.lbPair.tokenXMint.toString(),
+  quote_mint: pool.lbPair.tokenYMint.toString(),
+  allowed_mints: [
+    pool.lbPair.tokenXMint.toString(),
+    pool.lbPair.tokenYMint.toString()
+  ].filter(Boolean)
+};
   } catch (error) {
     log("claim_error", error.message);
     return { success: false, error: error.message };
@@ -684,10 +702,36 @@ export async function closePosition({ position_address }) {
         close_reason: "agent decision",
       });
 
-      return { success: true, position: position_address, pool: poolAddress, pool_name: tracked.pool_name || null, txs: txHashes, pnl_usd: pnlUsd, pnl_pct: pnlPct, base_mint: pool.lbPair.tokenXMint.toString() };
+      return {
+  success: true,
+  position: position_address,
+  pool: poolAddress,
+  pool_name: tracked.pool_name || null,
+  txs: txHashes,
+  pnl_usd: pnlUsd,
+  pnl_pct: pnlPct,
+  base_mint: pool.lbPair.tokenXMint.toString(),
+  quote_mint: pool.lbPair.tokenYMint.toString(),
+  allowed_mints: [
+    pool.lbPair.tokenXMint.toString(),
+    pool.lbPair.tokenYMint.toString()
+  ].filter(Boolean)
+};
     }
 
-    return { success: true, position: position_address, pool: poolAddress, pool_name: null, txs: txHashes, base_mint: pool.lbPair.tokenXMint.toString() };
+    return {
+  success: true,
+  position: position_address,
+  pool: poolAddress,
+  pool_name: null,
+  txs: txHashes,
+  base_mint: pool.lbPair.tokenXMint.toString(),
+  quote_mint: pool.lbPair.tokenYMint.toString(),
+  allowed_mints: [
+    pool.lbPair.tokenXMint.toString(),
+    pool.lbPair.tokenYMint.toString()
+  ].filter(Boolean)
+};
   } catch (error) {
     log("close_error", error.message);
     return { success: false, error: error.message };

@@ -26,6 +26,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { execSync, spawn } from "child_process";
+import { captureWalletSnapshot, autoLiquidatePositionOutputs } from "./auto-liquidate.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const USER_CONFIG_PATH = path.join(__dirname, "../user-config.json");
@@ -247,6 +248,15 @@ const WRITE_TOOLS = new Set([
 export async function executeTool(name, args) {
   const startTime = Date.now();
 
+let beforeSnapshot = null;
+
+if (name === "claim_fees" || name === "close_position") {
+  try {
+    beforeSnapshot = await captureWalletSnapshot();
+  } catch (e) {
+    log("executor_warn", `Failed to capture pre-action wallet snapshot for ${name}: ${e.message}`);
+  }
+}
   // ─── Validate tool exists ─────────────────
   const fn = toolMap[name];
   if (!fn) {
@@ -288,33 +298,62 @@ export async function executeTool(name, args) {
         notifyDeploy({ pair: result.pool_name || args.pool_name || args.pool_address?.slice(0, 8), amountSol: args.amount_y ?? args.amount_sol ?? 0, position: result.position, tx: result.txs?.[0] ?? result.tx, priceRange: result.price_range, binStep: result.bin_step, baseFee: result.base_fee }).catch(() => {});
       } else if (name === "close_position") {
         notifyClose({ pair: result.pool_name || args.position_address?.slice(0, 8), pnlUsd: result.pnl_usd ?? 0, pnlPct: result.pnl_pct ?? 0 }).catch(() => {});
-        // Auto-swap base token back to SOL unless user said to hold
-        if (!args.skip_swap && result.base_mint) {
-          try {
-            const balances = await getWalletBalances({});
-            const token = balances.tokens?.find(t => t.mint === result.base_mint);
-            if (token && token.usd >= 0.10) {
-              log("executor", `Auto-swapping ${token.symbol || result.base_mint.slice(0, 8)} ($${token.usd.toFixed(2)}) back to SOL`);
-              await swapToken({ input_mint: result.base_mint, output_mint: "SOL", amount: token.balance });
-            }
-          } catch (e) {
-            log("executor_warn", `Auto-swap after close failed: ${e.message}`);
-          }
-        }
-      } else if (name === "claim_fees" && config.management.autoSwapAfterClaim && result.base_mint) {
-        try {
-          const balances = await getWalletBalances({});
-          const token = balances.tokens?.find(t => t.mint === result.base_mint);
-          if (token && token.usd >= 0.10) {
-            log("executor", `Auto-swapping claimed ${token.symbol || result.base_mint.slice(0, 8)} ($${token.usd.toFixed(2)}) back to SOL`);
-            await swapToken({ input_mint: result.base_mint, output_mint: "SOL", amount: token.balance });
-          }
-        } catch (e) {
-          log("executor_warn", `Auto-swap after claim failed: ${e.message}`);
-        }
-      }
-    }
+        // Auto-liquidate newly received allowed position tokens back to SOL
+        if (!args.skip_swap && beforeSnapshot) {
+  try {
+    const allowedMints =
+      result.allowed_mints ||
+      [result.base_mint, result.quote_mint].filter(Boolean);
 
+    const liquidation = await autoLiquidatePositionOutputs({
+      reason: "close_position",
+      beforeSnapshot,
+      allowedMints,
+      targetMint: "SOL",
+      minUsd: 0.10,
+      maxRetries: 3,
+      retryDelayMs: 3000
+    });
+
+    if (liquidation.failed?.length) {
+      log(
+        "executor_warn",
+        `Auto-liquidation after close had failures: ${JSON.stringify(liquidation.failed)}`
+      );
+    }
+  } catch (e) {
+    log("executor_warn", `Auto-liquidation after close failed: ${e.message}`);
+  }
+}
+      } else if (name === "claim_fees" && config.management.autoSwapAfterClaim) {
+  if (beforeSnapshot) {
+    try {
+      const allowedMints =
+        result.allowed_mints ||
+        [result.base_mint, result.quote_mint].filter(Boolean);
+
+      const liquidation = await autoLiquidatePositionOutputs({
+        reason: "claim_fees",
+        beforeSnapshot,
+        allowedMints,
+        targetMint: "SOL",
+        minUsd: 0.10,
+        maxRetries: 3,
+        retryDelayMs: 3000
+      });
+
+      if (liquidation.failed?.length) {
+        log(
+          "executor_warn",
+          `Auto-liquidation after claim had failures: ${JSON.stringify(liquidation.failed)}`
+        );
+      }
+    } catch (e) {
+      log("executor_warn", `Auto-liquidation after claim failed: ${e.message}`);
+    }
+  }
+    }
+}
     return result;
   } catch (error) {
     const duration = Date.now() - startTime;

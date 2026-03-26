@@ -38,13 +38,18 @@ export async function discoverPools({
     `&timeframe=${s.timeframe}` +
     `&category=${s.category}`;
 
+  console.log("[discover_pools] url:", url);
+
   const res = await fetch(url);
+  const text = await res.text();
 
   if (!res.ok) {
+    console.error("[discover_pools] status:", res.status, res.statusText);
+    console.error("[discover_pools] response:", text);
     throw new Error(`Pool Discovery API error: ${res.status} ${res.statusText}`);
   }
 
-  const data = await res.json();
+  const data = JSON.parse(text);
 
   const condensed = (data.data || []).map(condensePool);
 
