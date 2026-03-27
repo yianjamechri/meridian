@@ -23,6 +23,10 @@ function save(data) {
   fs.writeFileSync(POOL_MEMORY_FILE, JSON.stringify(data, null, 2));
 }
 
+function primaryPnlPct(deploy) {
+  return deploy?.pnl_pct_sol ?? deploy?.pnl_pct ?? null;
+}
+
 // ─── Write ─────────────────────────────────────────────────────
 
 /**
@@ -55,6 +59,7 @@ export function recordPoolDeploy(poolAddress, deployData) {
       deploys: [],
       total_deploys: 0,
       avg_pnl_pct: 0,
+      avg_pnl_pct_sol: null,
       win_rate: 0,
       last_deployed_at: null,
       last_outcome: null,
@@ -69,6 +74,8 @@ export function recordPoolDeploy(poolAddress, deployData) {
     closed_at: deployData.closed_at || new Date().toISOString(),
     pnl_pct: deployData.pnl_pct ?? null,
     pnl_usd: deployData.pnl_usd ?? null,
+    pnl_pct_sol: deployData.pnl_pct_sol ?? null,
+    pnl_sol: deployData.pnl_sol ?? null,
     range_efficiency: deployData.range_efficiency ?? null,
     minutes_held: deployData.minutes_held ?? null,
     close_reason: deployData.close_reason || null,
@@ -79,16 +86,22 @@ export function recordPoolDeploy(poolAddress, deployData) {
   entry.deploys.push(deploy);
   entry.total_deploys = entry.deploys.length;
   entry.last_deployed_at = deploy.closed_at;
-  entry.last_outcome = (deploy.pnl_pct ?? 0) >= 0 ? "profit" : "loss";
+  entry.last_outcome = (primaryPnlPct(deploy) ?? 0) >= 0 ? "profit" : "loss";
 
   // Recompute aggregates
-  const withPnl = entry.deploys.filter((d) => d.pnl_pct != null);
+  const withPnl = entry.deploys.filter((d) => primaryPnlPct(d) != null);
   if (withPnl.length > 0) {
     entry.avg_pnl_pct = Math.round(
-      (withPnl.reduce((s, d) => s + d.pnl_pct, 0) / withPnl.length) * 100
+      (withPnl.reduce((s, d) => s + (d.pnl_pct ?? 0), 0) / withPnl.length) * 100
     ) / 100;
     entry.win_rate = Math.round(
-      (withPnl.filter((d) => d.pnl_pct >= 0).length / withPnl.length) * 100
+      (withPnl.filter((d) => (primaryPnlPct(d) ?? -Infinity) >= 0).length / withPnl.length) * 100
+    ) / 100;
+  }
+  const withSolPnl = entry.deploys.filter((d) => d.pnl_pct_sol != null);
+  if (withSolPnl.length > 0) {
+    entry.avg_pnl_pct_sol = Math.round(
+      (withSolPnl.reduce((s, d) => s + d.pnl_pct_sol, 0) / withSolPnl.length) * 100
     ) / 100;
   }
 
@@ -97,7 +110,7 @@ export function recordPoolDeploy(poolAddress, deployData) {
   }
 
   save(db);
-  log("pool-memory", `Recorded deploy for ${entry.name} (${poolAddress.slice(0, 8)}): PnL ${deploy.pnl_pct}%`);
+  log("pool-memory", `Recorded deploy for ${entry.name} (${poolAddress.slice(0, 8)}): PnL ${primaryPnlPct(deploy)}%`);
 }
 
 // ─── Read ──────────────────────────────────────────────────────
@@ -127,6 +140,7 @@ export function getPoolMemory({ pool_address }) {
     base_mint: entry.base_mint,
     total_deploys: entry.total_deploys,
     avg_pnl_pct: entry.avg_pnl_pct,
+    avg_pnl_pct_sol: entry.avg_pnl_pct_sol ?? null,
     win_rate: entry.win_rate,
     last_deployed_at: entry.last_deployed_at,
     last_outcome: entry.last_outcome,
@@ -151,6 +165,7 @@ export function recordPositionSnapshot(poolAddress, snapshot) {
       deploys: [],
       total_deploys: 0,
       avg_pnl_pct: 0,
+      avg_pnl_pct_sol: null,
       win_rate: 0,
       last_deployed_at: null,
       last_outcome: null,
@@ -166,8 +181,11 @@ export function recordPositionSnapshot(poolAddress, snapshot) {
     position: snapshot.position,
     pnl_pct: snapshot.pnl_pct ?? null,
     pnl_usd: snapshot.pnl_usd ?? null,
+    pnl_pct_sol: snapshot.pnl_pct_sol ?? null,
+    pnl_sol: snapshot.pnl_sol ?? null,
     in_range: snapshot.in_range ?? null,
     unclaimed_fees_usd: snapshot.unclaimed_fees_usd ?? null,
+    unclaimed_fees_sol: snapshot.unclaimed_fees_sol ?? null,
     minutes_out_of_range: snapshot.minutes_out_of_range ?? null,
     age_minutes: snapshot.age_minutes ?? null,
   });
@@ -194,7 +212,8 @@ export function recallForPool(poolAddress) {
 
   // Deploy history summary
   if (entry.total_deploys > 0) {
-    lines.push(`POOL MEMORY [${entry.name}]: ${entry.total_deploys} past deploy(s), avg PnL ${entry.avg_pnl_pct}%, win rate ${entry.win_rate}%, last outcome: ${entry.last_outcome}`);
+    const avgPct = entry.avg_pnl_pct_sol ?? entry.avg_pnl_pct;
+    lines.push(`POOL MEMORY [${entry.name}]: ${entry.total_deploys} past deploy(s), avg PnL ${avgPct}%, win rate ${entry.win_rate}%, last outcome: ${entry.last_outcome}`);
   }
 
   // Recent snapshot trend (last 6 = ~30min)
@@ -202,8 +221,10 @@ export function recallForPool(poolAddress) {
   if (snaps.length >= 2) {
     const first = snaps[0];
     const last = snaps[snaps.length - 1];
-    const pnlTrend = last.pnl_pct != null && first.pnl_pct != null
-      ? (last.pnl_pct - first.pnl_pct).toFixed(2)
+    const lastPct = last.pnl_pct_sol ?? last.pnl_pct;
+    const firstPct = first.pnl_pct_sol ?? first.pnl_pct;
+    const pnlTrend = lastPct != null && firstPct != null
+      ? (lastPct - firstPct).toFixed(2)
       : null;
     const oorCount = snaps.filter(s => s.in_range === false).length;
     lines.push(`RECENT TREND: PnL drift ${pnlTrend !== null ? (pnlTrend >= 0 ? "+" : "") + pnlTrend + "%" : "unknown"} over last ${snaps.length} cycles, OOR in ${oorCount}/${snaps.length} cycles`);
@@ -235,6 +256,7 @@ export function addPoolNote({ pool_address, note }) {
       deploys: [],
       total_deploys: 0,
       avg_pnl_pct: 0,
+      avg_pnl_pct_sol: null,
       win_rate: 0,
       last_deployed_at: null,
       last_outcome: null,

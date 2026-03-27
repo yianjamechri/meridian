@@ -33,6 +33,14 @@ function save(data) {
   fs.writeFileSync(LESSONS_FILE, JSON.stringify(data, null, 2));
 }
 
+function primaryPnlPct(perf) {
+  return perf?.pnl_pct_sol ?? perf?.pnl_pct ?? null;
+}
+
+function primaryPnlValue(perf) {
+  return perf?.pnl_sol ?? perf?.pnl_usd ?? null;
+}
+
 // ─── Record Position Performance ──────────────────────────────
 
 /**
@@ -64,6 +72,16 @@ export async function recordPerformance(perf) {
   const pnl_pct = perf.initial_value_usd > 0
     ? (pnl_usd / perf.initial_value_usd) * 100
     : 0;
+  const pnl_sol = perf.pnl_sol ?? (
+    perf.final_value_sol != null && perf.fees_earned_sol != null && perf.initial_value_sol != null
+      ? (perf.final_value_sol + perf.fees_earned_sol) - perf.initial_value_sol
+      : null
+  );
+  const pnl_pct_sol = perf.pnl_pct_sol ?? (
+    perf.initial_value_sol > 0 && pnl_sol != null
+      ? (pnl_sol / perf.initial_value_sol) * 100
+      : null
+  );
   const range_efficiency = perf.minutes_held > 0
     ? (perf.minutes_in_range / perf.minutes_held) * 100
     : 0;
@@ -72,6 +90,8 @@ export async function recordPerformance(perf) {
     ...perf,
     pnl_usd: Math.round(pnl_usd * 100) / 100,
     pnl_pct: Math.round(pnl_pct * 100) / 100,
+    pnl_sol: pnl_sol != null ? Math.round(pnl_sol * 1000000) / 1000000 : null,
+    pnl_pct_sol: pnl_pct_sol != null ? Math.round(pnl_pct_sol * 100) / 100 : null,
     range_efficiency: Math.round(range_efficiency * 10) / 10,
     recorded_at: new Date().toISOString(),
   };
@@ -97,6 +117,8 @@ export async function recordPerformance(perf) {
       closed_at: entry.recorded_at,
       pnl_pct: entry.pnl_pct,
       pnl_usd: entry.pnl_usd,
+      pnl_pct_sol: entry.pnl_pct_sol,
+      pnl_sol: entry.pnl_sol,
       range_efficiency: entry.range_efficiency,
       minutes_held: perf.minutes_held,
       close_reason: perf.close_reason,
@@ -125,11 +147,13 @@ export async function recordPerformance(perf) {
  */
 function derivLesson(perf) {
   const tags = [];
+  const perfPct = primaryPnlPct(perf);
+  if (perfPct == null) return null;
 
   // Categorize outcome
-  const outcome = perf.pnl_pct >= 5 ? "good"
-    : perf.pnl_pct >= 0 ? "neutral"
-    : perf.pnl_pct >= -5 ? "poor"
+  const outcome = perfPct >= 5 ? "good"
+    : perfPct >= 0 ? "neutral"
+    : perfPct >= -5 ? "poor"
     : "bad";
 
   if (outcome === "neutral") return null; // nothing interesting to learn
@@ -152,16 +176,16 @@ function derivLesson(perf) {
       rule = `AVOID: ${perf.pool_name}-type pools (volatility=${perf.volatility}, bin_step=${perf.bin_step}) with strategy="${perf.strategy}" — went OOR ${100 - perf.range_efficiency}% of the time. Consider wider bin_range or bid_ask strategy.`;
       tags.push("oor", perf.strategy, `volatility_${Math.round(perf.volatility)}`);
     } else if (perf.range_efficiency > 80 && outcome === "good") {
-      rule = `PREFER: ${perf.pool_name}-type pools (volatility=${perf.volatility}, bin_step=${perf.bin_step}) with strategy="${perf.strategy}" — ${perf.range_efficiency}% in-range efficiency, PnL +${perf.pnl_pct}%.`;
+      rule = `PREFER: ${perf.pool_name}-type pools (volatility=${perf.volatility}, bin_step=${perf.bin_step}) with strategy="${perf.strategy}" — ${perf.range_efficiency}% in-range efficiency, PnL +${perfPct}%.`;
       tags.push("efficient", perf.strategy);
     } else if (outcome === "bad" && perf.close_reason?.includes("volume")) {
       rule = `AVOID: Pools with fee_tvl_ratio=${perf.fee_tvl_ratio} that showed volume collapse — fees evaporated quickly. Minimum sustained volume check needed before deploying.`;
       tags.push("volume_collapse");
     } else if (outcome === "good") {
-      rule = `WORKED: ${context} → PnL +${perf.pnl_pct}%, range efficiency ${perf.range_efficiency}%.`;
+      rule = `WORKED: ${context} → PnL +${perfPct}%, range efficiency ${perf.range_efficiency}%.`;
       tags.push("worked");
     } else {
-      rule = `FAILED: ${context} → PnL ${perf.pnl_pct}%, range efficiency ${perf.range_efficiency}%. Reason: ${perf.close_reason}.`;
+      rule = `FAILED: ${context} → PnL ${perfPct}%, range efficiency ${perf.range_efficiency}%. Reason: ${perf.close_reason}.`;
       tags.push("failed");
     }
   }
@@ -174,7 +198,7 @@ function derivLesson(perf) {
     tags,
     outcome,
     context,
-    pnl_pct: perf.pnl_pct,
+    pnl_pct: perfPct,
     range_efficiency: perf.range_efficiency,
     pool: perf.pool,
     created_at: new Date().toISOString(),
@@ -194,8 +218,8 @@ function derivLesson(perf) {
 export function evolveThresholds(perfData, config) {
   if (!perfData || perfData.length < MIN_EVOLVE_POSITIONS) return null;
 
-  const winners = perfData.filter((p) => p.pnl_pct > 0);
-  const losers  = perfData.filter((p) => p.pnl_pct < -5);
+  const winners = perfData.filter((p) => (primaryPnlPct(p) ?? -Infinity) > 0);
+  const losers  = perfData.filter((p) => (primaryPnlPct(p) ?? Infinity) < -5);
 
   // Need at least some signal in both directions before adjusting
   const hasSignal = winners.length >= 2 || losers.length >= 2;
@@ -605,20 +629,25 @@ export function getPerformanceHistory({ hours = 24, limit = 50 } = {}) {
       strategy: r.strategy,
       pnl_usd: r.pnl_usd,
       pnl_pct: r.pnl_pct,
+      pnl_sol: r.pnl_sol ?? null,
+      pnl_pct_sol: r.pnl_pct_sol ?? null,
       fees_earned_usd: r.fees_earned_usd,
+      fees_earned_sol: r.fees_earned_sol ?? null,
       range_efficiency: r.range_efficiency,
       minutes_held: r.minutes_held,
       close_reason: r.close_reason,
       closed_at: r.recorded_at,
     }));
 
-  const totalPnl = filtered.reduce((s, r) => s + (r.pnl_usd ?? 0), 0);
-  const wins = filtered.filter((r) => r.pnl_usd > 0).length;
+  const totalPnlUsd = filtered.reduce((s, r) => s + (r.pnl_usd ?? 0), 0);
+  const totalPnlSol = filtered.reduce((s, r) => s + (r.pnl_sol ?? 0), 0);
+  const wins = filtered.filter((r) => (primaryPnlValue(r) ?? -Infinity) > 0).length;
 
   return {
     hours,
     count: filtered.length,
-    total_pnl_usd: Math.round(totalPnl * 100) / 100,
+    total_pnl_usd: Math.round(totalPnlUsd * 100) / 100,
+    total_pnl_sol: Math.round(totalPnlSol * 1000000) / 1000000,
     win_rate_pct: filtered.length > 0 ? Math.round((wins / filtered.length) * 100) : null,
     positions: filtered,
   };
@@ -633,15 +662,22 @@ export function getPerformanceSummary() {
 
   if (p.length === 0) return null;
 
-  const totalPnl = p.reduce((s, x) => s + x.pnl_usd, 0);
-  const avgPnlPct = p.reduce((s, x) => s + x.pnl_pct, 0) / p.length;
+  const totalPnlUsd = p.reduce((s, x) => s + (x.pnl_usd ?? 0), 0);
+  const totalPnlSol = p.reduce((s, x) => s + (x.pnl_sol ?? 0), 0);
+  const avgPnlPct = p.reduce((s, x) => s + (x.pnl_pct ?? 0), 0) / p.length;
+  const withSolPct = p.filter((x) => x.pnl_pct_sol != null);
+  const avgPnlPctSol = withSolPct.length > 0
+    ? withSolPct.reduce((s, x) => s + x.pnl_pct_sol, 0) / withSolPct.length
+    : null;
   const avgRangeEfficiency = p.reduce((s, x) => s + x.range_efficiency, 0) / p.length;
-  const wins = p.filter((x) => x.pnl_usd > 0).length;
+  const wins = p.filter((x) => (primaryPnlValue(x) ?? -Infinity) > 0).length;
 
   return {
     total_positions_closed: p.length,
-    total_pnl_usd: Math.round(totalPnl * 100) / 100,
+    total_pnl_usd: Math.round(totalPnlUsd * 100) / 100,
+    total_pnl_sol: Math.round(totalPnlSol * 1000000) / 1000000,
     avg_pnl_pct: Math.round(avgPnlPct * 100) / 100,
+    avg_pnl_pct_sol: avgPnlPctSol != null ? Math.round(avgPnlPctSol * 100) / 100 : null,
     avg_range_efficiency_pct: Math.round(avgRangeEfficiency * 10) / 10,
     win_rate_pct: Math.round((wins / p.length) * 100),
     total_lessons: data.lessons.length,

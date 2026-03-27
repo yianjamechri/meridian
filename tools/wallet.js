@@ -100,6 +100,12 @@ export async function getWalletBalances() {
   }
 }
 
+export async function getCurrentSolPriceUsd() {
+  const balances = await getWalletBalances();
+  const price = Number(balances.sol_price || 0);
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
 /**
  * Swap tokens via Jupiter Ultra API (order → sign → execute).
  */

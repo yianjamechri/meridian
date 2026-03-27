@@ -53,7 +53,7 @@ Output: { positions: [{position, pool, pair, in_range, age_minutes, ...}], total
 ### meridian pnl <position_address>
 Returns PnL for a specific position.
 \`\`\`
-Output: { pnl_pct, pnl_usd, unclaimed_fee_usd, all_time_fees_usd, current_value_usd, lower_bin, upper_bin, active_bin }
+Output: { pnl_pct, pnl_usd, pnl_pct_sol, pnl_sol, unclaimed_fee_usd, unclaimed_fee_sol, all_time_fees_usd, all_time_fees_sol, current_value_usd, current_value_sol, lower_bin, upper_bin, active_bin }
 \`\`\`
 
 ### meridian screen [--dry-run] [--silent]
@@ -83,7 +83,7 @@ Output: { success, position, txs, base_mint }
 ### meridian close --position <addr> [--skip-swap] [--dry-run]
 Closes a position. Auto-swaps base token to SOL unless --skip-swap.
 \`\`\`
-Output: { success, pnl_pct, pnl_usd, txs, base_mint }
+Output: { success, pnl_pct, pnl_usd, pnl_pct_sol, pnl_sol, txs, base_mint }
 \`\`\`
 
 ### meridian swap --from <mint> --to <mint> --amount <n> [--dry-run]
@@ -194,7 +194,7 @@ Output: { count, blacklist: [{mint, symbol, reason, added_at}] }
 ### meridian performance [--limit 200]
 Shows all closed position performance history with summary stats.
 \`\`\`
-Output: { summary: { total_positions_closed, total_pnl_usd, avg_pnl_pct, win_rate_pct, total_lessons }, count, positions: [...] }
+Output: { summary: { total_positions_closed, total_pnl_usd, total_pnl_sol, avg_pnl_pct, avg_pnl_pct_sol, win_rate_pct, total_lessons }, count, positions: [...] }
 \`\`\`
 
 ### meridian discord-signals [clear]

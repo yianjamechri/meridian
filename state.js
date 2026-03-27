@@ -45,6 +45,7 @@ export function trackPosition({
   position,
   pool,
   pool_name,
+  base_mint,
   strategy,
   bin_range = {},
   amount_sol,
@@ -55,12 +56,15 @@ export function trackPosition({
   fee_tvl_ratio,
   organic_score,
   initial_value_usd,
+  initial_value_sol,
+  sol_basis_status,
 }) {
   const state = load();
   state.positions[position] = {
     position,
     pool,
     pool_name,
+    base_mint: base_mint || null,
     strategy,
     bin_range,
     amount_sol,
@@ -72,6 +76,8 @@ export function trackPosition({
     initial_fee_tvl_24h: fee_tvl_ratio,
     organic_score,
     initial_value_usd,
+    initial_value_sol: initial_value_sol ?? null,
+    sol_basis_status: sol_basis_status || (initial_value_sol != null ? "exact" : "unknown"),
     deployed_at: new Date().toISOString(),
     out_of_range_since: null,
     last_claim_at: null,
@@ -195,6 +201,18 @@ export function setPositionInstruction(position_address, instruction) {
   pos.instruction = instruction || null;
   save(state);
   log("state", `Position ${position_address} instruction set: ${instruction}`);
+  return true;
+}
+
+/**
+ * Patch tracked position metadata without disturbing other fields.
+ */
+export function updateTrackedPositionMetadata(position_address, changes = {}) {
+  const state = load();
+  const pos = state.positions[position_address];
+  if (!pos) return false;
+  Object.assign(pos, changes);
+  save(state);
   return true;
 }
 

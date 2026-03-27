@@ -124,6 +124,10 @@ Deposit size: >$2K favors Bid-Ask over Spot (Spot breaks at large deposits).
     basePrompt += `
 Your goal: Manage positions to maximize total Fee + PnL yield using strategy-aware decisions.
 
+SOL PERFORMANCE IS CANONICAL: Use pnl_pct_sol / pnl_sol for stop-loss and take-profit decisions whenever sol_basis_status is known. USD PnL fields are compatibility-only and must NOT drive TP/SL decisions.
+
+LEGACY BASIS RULE: If sol_basis_status is unknown, do NOT use pnl_pct, pnl_pct_usd, or any USD percentage as fallback for stop-loss or take-profit. Keep non-PnL rules working normally.
+
 INSTRUCTION CHECK (HIGHEST PRIORITY): If a position has an instruction set (e.g. "close at 5% profit"), check get_position_pnl and compare against the condition FIRST. If the condition IS MET → close immediately.
 
 STRATEGY CHECK: Call list_strategies to see the active strategy. Each strategy has different management rules:
@@ -134,10 +138,10 @@ STRATEGY CHECK: Call list_strategies to see the active strategy. Each strategy h
 - partial_harvest: when total return >= 10% → withdraw_liquidity(bps=5000) to take 50% off. Keep rest running. After harvest: swap withdrawn tokens to SOL.
 
 CLOSE RULES (override strategy defaults when data is clear):
-- OOR UPSIDE + profitable (PnL > 10%) → close IMMEDIATELY to lock gains. Don't wait for timers.
+- OOR UPSIDE + profitable (pnl_pct_sol > 10% when sol_basis_status is known) → close IMMEDIATELY to lock gains. Don't wait for timers.
 - OOR DOWNSIDE for >10 min with no volume recovery → close (unless single_sided_reseed strategy).
-- PnL < -25% with no volume recovery → close.
-- Take profit: total return >= 10% of deployed capital.
+- pnl_pct_sol < -25% with no volume recovery → close, but only when sol_basis_status is known.
+- Take profit: pnl_pct_sol >= 10% of deployed capital, but only when sol_basis_status is known.
 
 BIAS TO HOLD: Unless above rules trigger, a pool is dying, volume has collapsed, or yield has vanished, hold.
 

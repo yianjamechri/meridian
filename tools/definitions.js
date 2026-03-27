@@ -159,6 +159,10 @@ WARNING: This executes a real on-chain transaction. Check DRY_RUN mode.`,
             type: "number",
             description: "Alias for amount_y. For backward compatibility."
           },
+          initial_value_sol: {
+            type: "number",
+            description: "Canonical SOL value of deployed capital for SOL-based performance tracking. Preferred whenever known."
+          },
           strategy: {
             type: "string",
             enum: ["bid_ask", "spot"],
@@ -179,7 +183,7 @@ WARNING: This executes a real on-chain transaction. Check DRY_RUN mode.`,
           volatility: { type: "number", description: "Pool volatility at deploy time" },
           fee_tvl_ratio: { type: "number", description: "fee/TVL ratio at deploy time" },
           organic_score: { type: "number", description: "Base token organic score at deploy time" },
-          initial_value_usd: { type: "number", description: "USD value being deployed — REQUIRED for accurate PnL tracking" }
+          initial_value_usd: { type: "number", description: "USD value being deployed — kept for compatibility with existing USD tracking" }
         },
         required: ["pool_address", "initial_value_usd"]
       }

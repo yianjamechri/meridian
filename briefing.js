@@ -5,6 +5,10 @@ import { getPerformanceSummary } from "./lessons.js";
 const STATE_FILE = "./state.json";
 const LESSONS_FILE = "./lessons.json";
 
+function primaryPnlValue(perf) {
+  return perf?.pnl_sol ?? perf?.pnl_usd ?? 0;
+}
+
 export async function generateBriefing() {
   const state = loadJson(STATE_FILE) || { positions: {}, recentEvents: [] };
   const lessonsData = loadJson(LESSONS_FILE) || { lessons: [], performance: [] };
@@ -20,6 +24,7 @@ export async function generateBriefing() {
   // 2. Performance Activity (from performance log)
   const perfLast24h = (lessonsData.performance || []).filter(p => new Date(p.recorded_at) > last24h);
   const totalPnLUsd = perfLast24h.reduce((sum, p) => sum + (p.pnl_usd || 0), 0);
+  const totalPnLSol = perfLast24h.reduce((sum, p) => sum + (p.pnl_sol || 0), 0);
   const totalFeesUsd = perfLast24h.reduce((sum, p) => sum + (p.fees_earned_usd || 0), 0);
 
   // 3. Lessons Learned
@@ -39,9 +44,10 @@ export async function generateBriefing() {
     "",
     `<b>Performance:</b>`,
     `💰 Net PnL: ${totalPnLUsd >= 0 ? "+" : ""}$${totalPnLUsd.toFixed(2)}`,
+    `◎ Net PnL (SOL): ${totalPnLSol >= 0 ? "+" : ""}${totalPnLSol.toFixed(4)}`,
     `💎 Fees Earned: $${totalFeesUsd.toFixed(2)}`,
     perfLast24h.length > 0
-      ? `📈 Win Rate (24h): ${Math.round((perfLast24h.filter(p => p.pnl_usd > 0).length / perfLast24h.length) * 100)}%`
+      ? `📈 Win Rate (24h): ${Math.round((perfLast24h.filter(p => primaryPnlValue(p) > 0).length / perfLast24h.length) * 100)}%`
       : "📈 Win Rate (24h): N/A",
     "",
     `<b>Lessons Learned:</b>`,
@@ -52,7 +58,7 @@ export async function generateBriefing() {
     `<b>Current Portfolio:</b>`,
     `📂 Open Positions: ${openPositions.length}`,
     perfSummary
-      ? `📊 All-time PnL: $${perfSummary.total_pnl_usd.toFixed(2)} (${perfSummary.win_rate_pct}% win)`
+      ? `📊 All-time PnL: $${perfSummary.total_pnl_usd.toFixed(2)} | ◎${(perfSummary.total_pnl_sol || 0).toFixed(4)} (${perfSummary.win_rate_pct}% win)`
       : "",
     "────────────────"
   ];

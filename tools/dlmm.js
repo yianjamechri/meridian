@@ -17,11 +17,12 @@ import {
   recordClaim,
   recordClose,
   getTrackedPosition,
+  updateTrackedPositionMetadata,
   minutesOutOfRange,
   syncOpenPositions,
 } from "../state.js";
 import { recordPerformance } from "../lessons.js";
-import { normalizeMint } from "./wallet.js";
+import { getCurrentSolPriceUsd, normalizeMint } from "./wallet.js";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
@@ -84,6 +85,58 @@ async function getPool(poolAddress) {
 
 setInterval(() => poolCache.clear(), 5 * 60 * 1000);
 
+function round2(value) {
+  return Math.round((value || 0) * 100) / 100;
+}
+
+function round6(value) {
+  return Math.round((value || 0) * 1000000) / 1000000;
+}
+
+function usdToSol(valueUsd, solPrice) {
+  if (!Number.isFinite(solPrice) || solPrice <= 0) return null;
+  return valueUsd / solPrice;
+}
+
+function getTrackedSolBasis(tracked) {
+  if (!tracked) {
+    return { initialValueSol: null, solBasisStatus: "unknown" };
+  }
+  if (tracked.initial_value_sol != null && Number.isFinite(Number(tracked.initial_value_sol))) {
+    return {
+      initialValueSol: Number(tracked.initial_value_sol),
+      solBasisStatus: tracked.sol_basis_status || "exact",
+    };
+  }
+  if ((tracked.amount_x ?? 0) === 0 && (tracked.amount_sol ?? 0) > 0) {
+    return {
+      initialValueSol: Number(tracked.amount_sol),
+      solBasisStatus: "derived_from_amount_sol",
+    };
+  }
+  return { initialValueSol: null, solBasisStatus: "unknown" };
+}
+
+function buildSolMetrics({ pnlUsd = 0, currentValueUsd = 0, unclaimedUsd = 0, allTimeFeesUsd = 0, initialValueSol = null, solBasisStatus = "unknown", solPrice = null }) {
+  const pnlSol = usdToSol(pnlUsd, solPrice);
+  const currentValueSol = usdToSol(currentValueUsd, solPrice);
+  const unclaimedFeeSol = usdToSol(unclaimedUsd, solPrice);
+  const allTimeFeesSol = usdToSol(allTimeFeesUsd, solPrice);
+  const pnlPctSol = initialValueSol && pnlSol != null
+    ? (pnlSol / initialValueSol) * 100
+    : null;
+
+  return {
+    initial_value_sol: initialValueSol,
+    sol_basis_status: solBasisStatus,
+    current_value_sol: currentValueSol != null ? round6(currentValueSol) : null,
+    pnl_sol: pnlSol != null ? round6(pnlSol) : null,
+    pnl_pct_sol: pnlPctSol != null ? round2(pnlPctSol) : null,
+    unclaimed_fee_sol: unclaimedFeeSol != null ? round6(unclaimedFeeSol) : null,
+    all_time_fees_sol: allTimeFeesSol != null ? round6(allTimeFeesSol) : null,
+  };
+}
+
 // ─── Get Active Bin ────────────────────────────────────────────
 export async function getActiveBin({ pool_address }) {
   pool_address = normalizeMint(pool_address);
@@ -97,12 +150,23 @@ export async function getActiveBin({ pool_address }) {
   };
 }
 
+export async function getPoolBaseMint({ pool_address }) {
+  pool_address = normalizeMint(pool_address);
+  const pool = await getPool(pool_address);
+  return {
+    pool_address,
+    base_mint: pool.lbPair.tokenXMint.toString(),
+    quote_mint: pool.lbPair.tokenYMint.toString(),
+  };
+}
+
 // ─── Deploy Position ───────────────────────────────────────────
 export async function deployPosition({
   pool_address,
   amount_sol, // legacy: will be used as amount_y if amount_y is not provided
   amount_x,
   amount_y,
+  initial_value_sol,
   strategy,
   bins_below,
   bins_above,
@@ -133,6 +197,7 @@ export async function deployPosition({
         bins_above: activeBinsAbove,
         amount_x: amount_x || 0,
         amount_y: amount_y || amount_sol || 0,
+        initial_value_sol: initial_value_sol ?? null,
         wide_range: totalBins > 69,
       },
       message: "DRY RUN — no transaction sent",
@@ -143,6 +208,7 @@ export async function deployPosition({
   const wallet = getWallet();
   const pool = await getPool(pool_address);
   const activeBin = await pool.getActiveBin();
+  const baseMint = pool.lbPair.tokenXMint.toString();
 
   // Range calculation
   const minBinId = activeBin.binId - activeBinsBelow;
@@ -249,6 +315,7 @@ export async function deployPosition({
       position: newPosition.publicKey.toString(),
       pool: pool_address,
       pool_name,
+      base_mint: baseMint,
       strategy: trackedStrategy,
       bin_range: { min: minBinId, max: maxBinId, bins_below: activeBinsBelow, bins_above: activeBinsAbove },
       bin_step,
@@ -259,6 +326,8 @@ export async function deployPosition({
       amount_x: finalAmountX,
       active_bin: activeBin.binId,
       initial_value_usd,
+      initial_value_sol: initial_value_sol ?? (finalAmountX === 0 && finalAmountY > 0 ? finalAmountY : null),
+      sol_basis_status: initial_value_sol != null ? "exact" : (finalAmountX === 0 && finalAmountY > 0 ? "exact" : "unknown"),
     });
 
     const actualBinStep = pool.lbPair.binStep;
@@ -283,6 +352,7 @@ export async function deployPosition({
       wide_range: isWideRange,
       amount_x: finalAmountX,
       amount_y: finalAmountY,
+      base_mint: baseMint,
       txs: txHashes,
     };
   } catch (error) {
@@ -330,19 +400,42 @@ export async function getPositionPnl({ pool_address, position_address }) {
   position_address = normalizeMint(position_address);
   const walletAddress = getWallet().publicKey.toString();
   try {
+    const tracked = getTrackedPosition(position_address);
+    const { initialValueSol, solBasisStatus } = getTrackedSolBasis(tracked);
+    const solPrice = await getCurrentSolPriceUsd();
+    if (tracked && tracked.initial_value_sol == null && solBasisStatus === "derived_from_amount_sol" && initialValueSol != null) {
+      updateTrackedPositionMetadata(position_address, {
+        initial_value_sol: initialValueSol,
+        sol_basis_status: solBasisStatus,
+      });
+    }
+
     const byAddress = await fetchDlmmPnlForPool(pool_address, walletAddress);
     const p = byAddress[position_address];
     if (!p) return { error: "Position not found in PnL API" };
 
     const unclaimedUsd    = parseFloat(p.unrealizedPnl?.unclaimedFeeTokenX?.usd || 0) + parseFloat(p.unrealizedPnl?.unclaimedFeeTokenY?.usd || 0);
     const currentValueUsd = parseFloat(p.unrealizedPnl?.balances || 0);
+    const pnlUsd = p.pnlUsd ?? 0;
+    const allTimeFeesUsd = parseFloat(p.allTimeFees?.total?.usd || 0);
+    const solMetrics = buildSolMetrics({
+      pnlUsd,
+      currentValueUsd,
+      unclaimedUsd,
+      allTimeFeesUsd,
+      initialValueSol,
+      solBasisStatus,
+      solPrice,
+    });
+
     return {
-      pnl_usd:           Math.round((p.pnlUsd ?? 0) * 100) / 100,
+      pnl_usd:           Math.round(pnlUsd * 100) / 100,
       pnl_pct:           Math.round((p.pnlPctChange ?? 0) * 100) / 100,
       current_value_usd: Math.round(currentValueUsd * 100) / 100,
       unclaimed_fee_usd: Math.round(unclaimedUsd * 100) / 100,
-      all_time_fees_usd: Math.round(parseFloat(p.allTimeFees?.total?.usd || 0) * 100) / 100,
+      all_time_fees_usd: Math.round(allTimeFeesUsd * 100) / 100,
       fee_per_tvl_24h:   Math.round(parseFloat(p.feePerTvl24h || 0) * 100) / 100,
+      ...solMetrics,
       in_range:    !p.isOutOfRange,
       lower_bin:   p.lowerBinId      ?? null,
       upper_bin:   p.upperBinId      ?? null,
@@ -394,7 +487,7 @@ export async function getMyPositions({ force = false } = {}) {
         position: positionAddress,
         pool: lbPairKey,
         pair,
-        base_mint: null, // enriched from PnL API below
+        base_mint: tracked?.base_mint || null,
         lower_bin: null,
         upper_bin: null,
       });
@@ -402,9 +495,23 @@ export async function getMyPositions({ force = false } = {}) {
 
     // Enrich with DLMM PnL API for each unique pool in parallel
     const uniquePools = [...new Set(raw.map((p) => p.pool))];
-    const pnlMaps = await Promise.all(uniquePools.map((pool) => fetchDlmmPnlForPool(pool, walletAddress)));
+    const [pnlMaps, solPrice, poolBaseMintEntries] = await Promise.all([
+      Promise.all(uniquePools.map((pool) => fetchDlmmPnlForPool(pool, walletAddress))),
+      getCurrentSolPriceUsd(),
+      Promise.all(uniquePools.map(async (pool) => {
+        const existing = raw.find((p) => p.pool === pool && p.base_mint)?.base_mint;
+        if (existing) return [pool, existing];
+        try {
+          const poolObj = await getPool(pool);
+          return [pool, poolObj.lbPair.tokenXMint.toString()];
+        } catch {
+          return [pool, null];
+        }
+      })),
+    ]);
     const pnlByPool = {};
     uniquePools.forEach((pool, i) => { pnlByPool[pool] = pnlMaps[i]; });
+    const baseMintByPool = Object.fromEntries(poolBaseMintEntries);
 
     const positions = raw.map((r) => {
       const p = pnlByPool[r.pool]?.[r.position] || null;
@@ -424,6 +531,19 @@ export async function getMyPositions({ force = false } = {}) {
       const pnlPct        = p?.pnlPctChange ?? 0;
 
       const tracked = getTrackedPosition(r.position);
+      const baseMint = tracked?.base_mint || r.base_mint || baseMintByPool[r.pool] || null;
+      const { initialValueSol, solBasisStatus } = getTrackedSolBasis(tracked);
+      if (tracked) {
+        const updates = {};
+        if (!tracked.base_mint && baseMint) updates.base_mint = baseMint;
+        if (tracked.initial_value_sol == null && solBasisStatus === "derived_from_amount_sol" && initialValueSol != null) {
+          updates.initial_value_sol = initialValueSol;
+          updates.sol_basis_status = solBasisStatus;
+        }
+        if (Object.keys(updates).length > 0) {
+          updateTrackedPositionMetadata(r.position, updates);
+        }
+      }
       const ageFromPnlApi = p?.createdAt
         ? Math.floor((Date.now() - p.createdAt * 1000) / 60000)
         : null;
@@ -431,12 +551,21 @@ export async function getMyPositions({ force = false } = {}) {
         ? Math.floor((Date.now() - new Date(tracked.deployed_at).getTime()) / 60000)
         : null;
       const ageMinutes = Math.max(ageFromPnlApi ?? 0, ageFromState ?? 0) || null;
+      const solMetrics = buildSolMetrics({
+        pnlUsd,
+        currentValueUsd: totalValue,
+        unclaimedUsd: unclaimedFees,
+        allTimeFeesUsd: collectedFees,
+        initialValueSol,
+        solBasisStatus,
+        solPrice,
+      });
 
       return {
         position: r.position,
         pool: r.pool,
         pair: r.pair,
-        base_mint: r.base_mint,
+        base_mint: baseMint,
         lower_bin: lowerBin,
         upper_bin: upperBin,
         active_bin: activeBin,
@@ -446,6 +575,16 @@ export async function getMyPositions({ force = false } = {}) {
         collected_fees_usd: Math.round(collectedFees * 100) / 100,
         pnl_usd: Math.round(pnlUsd * 100) / 100,
         pnl_pct: Math.round(pnlPct * 100) / 100,
+        unclaimed_fee_sol: solMetrics.unclaimed_fee_sol,
+        unclaimed_fees_sol: solMetrics.unclaimed_fee_sol,
+        current_value_sol: solMetrics.current_value_sol,
+        total_value_sol: solMetrics.current_value_sol,
+        all_time_fees_sol: solMetrics.all_time_fees_sol,
+        collected_fees_sol: solMetrics.all_time_fees_sol,
+        pnl_sol: solMetrics.pnl_sol,
+        pnl_pct_sol: solMetrics.pnl_pct_sol,
+        initial_value_sol: solMetrics.initial_value_sol,
+        sol_basis_status: solMetrics.sol_basis_status,
         age_minutes: ageMinutes,
         minutes_out_of_range: minutesOutOfRange(r.position),
       };
@@ -651,6 +790,10 @@ export async function closePosition({ position_address }) {
     // Record performance for learning
     const tracked = getTrackedPosition(position_address);
     if (tracked) {
+      const baseMint = tracked.base_mint || pool.lbPair.tokenXMint.toString();
+      if (!tracked.base_mint && baseMint) {
+        updateTrackedPositionMetadata(position_address, { base_mint: baseMint });
+      }
       const deployedAt = new Date(tracked.deployed_at).getTime();
       const minutesHeld = Math.floor((Date.now() - deployedAt) / 60000);
 
@@ -683,10 +826,29 @@ export async function closePosition({ position_address }) {
         log("close", `initial_value_usd missing for ${position_address}, using finalValueUsd ($${finalValueUsd}) as fallback`);
       }
 
+      const { initialValueSol, solBasisStatus } = getTrackedSolBasis(tracked);
+      if (tracked.initial_value_sol == null && solBasisStatus === "derived_from_amount_sol" && initialValueSol != null) {
+        updateTrackedPositionMetadata(position_address, {
+          initial_value_sol: initialValueSol,
+          sol_basis_status: solBasisStatus,
+        });
+      }
+      const solPrice = await getCurrentSolPriceUsd();
+      const solMetrics = buildSolMetrics({
+        pnlUsd,
+        currentValueUsd: finalValueUsd,
+        unclaimedUsd: 0,
+        allTimeFeesUsd: feesUsd,
+        initialValueSol,
+        solBasisStatus,
+        solPrice,
+      });
+
       await recordPerformance({
         position: position_address,
         pool: poolAddress,
         pool_name: tracked.pool_name || poolAddress.slice(0, 8),
+        base_mint: baseMint,
         strategy: tracked.strategy,
         bin_range: tracked.bin_range,
         bin_step: tracked.bin_step || null,
@@ -697,6 +859,11 @@ export async function closePosition({ position_address }) {
         fees_earned_usd: feesUsd,
         final_value_usd: finalValueUsd,
         initial_value_usd: initialUsd,
+        fees_earned_sol: solMetrics.all_time_fees_sol,
+        final_value_sol: solMetrics.current_value_sol,
+        initial_value_sol: solMetrics.initial_value_sol,
+        pnl_sol: solMetrics.pnl_sol,
+        pnl_pct_sol: solMetrics.pnl_pct_sol,
         minutes_in_range: minutesHeld - minutesOOR,
         minutes_held: minutesHeld,
         close_reason: "agent decision",
@@ -710,6 +877,12 @@ export async function closePosition({ position_address }) {
   txs: txHashes,
   pnl_usd: pnlUsd,
   pnl_pct: pnlPct,
+  pnl_sol: solMetrics.pnl_sol,
+  pnl_pct_sol: solMetrics.pnl_pct_sol,
+  final_value_sol: solMetrics.current_value_sol,
+  all_time_fees_sol: solMetrics.all_time_fees_sol,
+  initial_value_sol: solMetrics.initial_value_sol,
+  sol_basis_status: solMetrics.sol_basis_status,
   base_mint: pool.lbPair.tokenXMint.toString(),
   quote_mint: pool.lbPair.tokenYMint.toString(),
   allowed_mints: [
@@ -725,6 +898,12 @@ export async function closePosition({ position_address }) {
   pool: poolAddress,
   pool_name: null,
   txs: txHashes,
+  pnl_sol: null,
+  pnl_pct_sol: null,
+  final_value_sol: null,
+  all_time_fees_sol: null,
+  initial_value_sol: null,
+  sol_basis_status: "unknown",
   base_mint: pool.lbPair.tokenXMint.toString(),
   quote_mint: pool.lbPair.tokenYMint.toString(),
   allowed_mints: [

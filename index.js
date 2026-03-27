@@ -146,7 +146,8 @@ export async function runManagementCycle({ silent = false } = {}) {
           `POSITION: ${p.pair} (${p.position})`,
           `  pool: ${p.pool}`,
           `  age: ${p.age_minutes ?? "?"}m | in_range: ${p.in_range} | oor_minutes: ${p.minutes_out_of_range ?? 0}`,
-          pnl ? `  pnl_pct: ${pnl.pnl_pct}% | pnl_usd: $${pnl.pnl_usd} | unclaimed_fees: $${pnl.unclaimed_fee_usd} | claimed_fees: $${Math.max(0, (pnl.all_time_fees_usd || 0) - (pnl.unclaimed_fee_usd || 0)).toFixed(2)} | value: $${pnl.current_value_usd} | fee_per_tvl_24h: ${pnl.fee_per_tvl_24h ?? "?"}%` : `  pnl: fetch failed`,
+          pnl ? `  pnl_pct_sol: ${pnl.pnl_pct_sol ?? "unknown"}% | pnl_sol: ${pnl.pnl_sol ?? "unknown"} | basis: ${pnl.sol_basis_status || "unknown"} | pnl_pct_usd: ${pnl.pnl_pct}% | pnl_usd: $${pnl.pnl_usd}` : `  pnl: fetch failed`,
+          pnl ? `  value_sol: ${pnl.current_value_sol ?? "unknown"} | unclaimed_fees_sol: ${pnl.unclaimed_fee_sol ?? "unknown"} | claimed_fees_sol: ${pnl.all_time_fees_sol != null && pnl.unclaimed_fee_sol != null ? Math.max(0, ((pnl.all_time_fees_sol || 0) - (pnl.unclaimed_fee_sol || 0))).toFixed(2) : "unknown"} | value_usd: $${pnl.current_value_usd} | unclaimed_fees_usd: $${pnl.unclaimed_fee_usd} | fee_per_tvl_24h: ${pnl.fee_per_tvl_24h ?? "?"}%` : null,
           pnl ? `  bins: lower=${pnl.lower_bin} upper=${pnl.upper_bin} active=${pnl.active_bin}` : null,
           p.instruction ? `  instruction: "${p.instruction}"` : null,
           p.recall ? `  memory: ${p.recall}` : null,
@@ -176,8 +177,8 @@ ${positionBlocks}${hivePatterns}
 HARD CLOSE RULES — apply in order, first match wins:
 1. instruction set AND condition met → CLOSE (highest priority)
 2. instruction set AND condition NOT met → HOLD, skip remaining rules
-3. pnl_pct <= ${config.management.emergencyPriceDropPct}% → CLOSE (stop loss)
-4. pnl_pct >= ${config.management.takeProfitFeePct}% → CLOSE (take profit)
+3. if sol_basis_status is known AND pnl_pct_sol <= ${config.management.emergencyPriceDropPct}% → CLOSE (stop loss)
+4. if sol_basis_status is known AND pnl_pct_sol >= ${config.management.takeProfitFeePct}% → CLOSE (take profit)
 5. active_bin > upper_bin + ${config.management.outOfRangeBinsToClose} → CLOSE (pumped far above range)
 6. active_bin > upper_bin AND oor_minutes >= ${config.management.outOfRangeWaitMinutes} → CLOSE (stale above range)
 7. fee_per_tvl_24h < ${config.management.minFeePerTvl24h} AND age_minutes >= 60 → CLOSE (fee yield too low)
@@ -188,12 +189,14 @@ CLAIM RULE: If unclaimed_fee_usd >= ${config.management.minClaimAmount}, call cl
 
 INSTRUCTIONS:
 All data is pre-loaded above — do NOT call get_my_positions or get_position_pnl.
+SOL-based fields are canonical for profit and take-profit decisions. USD fields are compatibility-only.
+If sol_basis_status is unknown, do NOT use pnl_pct_usd or pnl_pct_sol for TP/SL. Keep non-PnL management rules working normally.
 Apply the rules to each position and write your report immediately.
 Only call tools if a position needs to be CLOSED, FLIPPED, or fees need to be CLAIMED.
 If all positions STAY and no fees to claim, just write the report with no tool calls.
 
 REPORT FORMAT (one per position):
-**[PAIR]** | Age: [X]m | Unclaimed: $[X] | PnL: [X]% | [STAY/CLOSE]
+**[PAIR]** | Age: [X]m | Unclaimed: $[X] | PnL SOL: [X]% | [STAY/CLOSE]
 Range: [████████░░░░░░░░░░░░] (20 chars: █ = bins up to active, ░ = bins above active)
 Only add: **Rule [N]:** [reason] — if a close rule triggered. Omit rule line if STAY with no rule.
 

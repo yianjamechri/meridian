@@ -5,6 +5,7 @@ import {
   getMyPositions,
   getWalletPositions,
   getPositionPnl,
+  getPoolBaseMint,
   claimFees,
   closePosition,
   searchPools,
@@ -380,6 +381,19 @@ if (name === "claim_fees" || name === "close_position") {
 async function runSafetyChecks(name, args) {
   switch (name) {
     case "deploy_position": {
+      let resolvedBaseMint = args.base_mint || null;
+      if (!resolvedBaseMint && args.pool_address) {
+        try {
+          const poolInfo = await getPoolBaseMint({ pool_address: args.pool_address });
+          resolvedBaseMint = poolInfo.base_mint || null;
+        } catch (e) {
+          return {
+            pass: false,
+            reason: `Could not resolve base token for pool ${args.pool_address}: ${e.message}`,
+          };
+        }
+      }
+
       // Reject pools with bin_step out of configured range
       const minStep = config.screening.minBinStep;
       const maxStep = config.screening.maxBinStep;
@@ -409,14 +423,14 @@ async function runSafetyChecks(name, args) {
       }
 
       // Block same base token across different pools
-      if (args.base_mint) {
+      if (resolvedBaseMint && resolvedBaseMint !== config.tokens.SOL) {
         const alreadyHasMint = positions.positions.some(
-          (p) => p.base_mint === args.base_mint
+          (p) => p.base_mint === resolvedBaseMint
         );
         if (alreadyHasMint) {
           return {
             pass: false,
-            reason: `Already holding base token ${args.base_mint} in another pool. One position per token only.`,
+            reason: `Already holding base token ${resolvedBaseMint} in another pool. One position per token only.`,
           };
         }
       }
